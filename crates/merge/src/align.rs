@@ -116,12 +116,18 @@ pub fn plausible(h: &Homography, w: f64, ht: f64, max_frac: f64) -> bool {
 
 /// Align `frame` to `reference` (both as work images with features already detected).
 pub fn align_pair(ref_feat: &Features, feat: &Features, scale: f64, full_w: usize, full_h: usize, seed: u64) -> Alignment {
+    let models = [(Model::Translation, "translation", 5), (Model::Similarity, "similarity", 8), (Model::Homography, "homography", 16)];
+    align_pair_with(&models, ref_feat, feat, scale, full_w, full_h, seed)
+}
+
+/// [`align_pair`] choosing among `models` only (a focus stack has no perspective change to fit, and a homography
+/// fitted to the few features of a blurred frame can explain them wrongly).
+pub fn align_pair_with(models: &Models, ref_feat: &Features, feat: &Features, scale: f64, full_w: usize, full_h: usize, seed: u64) -> Alignment {
     let m = features::match_features(ref_feat, feat, 0.8);
     let a: Vec<Point> = m.iter().map(|(i, _)| Point::new(ref_feat.points[*i].x as f64, ref_feat.points[*i].y as f64)).collect();
     let b: Vec<Point> = m.iter().map(|(_, j)| Point::new(feat.points[*j].x as f64, feat.points[*j].y as f64)).collect();
     let (ww, wh) = (full_w as f64 * scale, full_h as f64 * scale);
-    let models = [(Model::Translation, "translation", 5), (Model::Similarity, "similarity", 8), (Model::Homography, "homography", 16)];
-    let Some((name, f)) = choose_model(&models, &a, &b, 1.5, 0.0, (ww, wh), seed) else { return Alignment::identity() };
+    let Some((name, f)) = choose_model(models, &a, &b, 1.5, 0.0, (ww, wh), seed) else { return Alignment::identity() };
     Alignment { h: scale_homography(&f.h, scale), model: name, inliers: f.inliers.len(), rms: f.rms / scale }
 }
 
