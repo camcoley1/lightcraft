@@ -1,5 +1,5 @@
 //! Synthetic merge inputs from procedural scenes (tests, demos, UI checks — no media files):
-//! exposure brackets as linear DNGs and overlapping panorama views as PNGs.
+//! exposure brackets as linear DNGs, overlapping panorama views as PNGs and focus stacks with their known truth.
 
 use lightcraft_geom::Orientation;
 use lightcraft_meta::Metadata;
@@ -263,6 +263,26 @@ fn add_noise(img: &mut Rgb32f, spec: &FocusStackSpec, seed: u64) {
             }
         }
     });
+}
+
+/// A generated focus stack ([`focus_stack`]) written as 16-bit linear DNGs (linear Rec. 2020, the colour the merge
+/// tests give the frames), one per frame, from one synthetic camera at one exposure, with the stack itself (its truth
+/// and the frames in the truth's geometry) for comparisons. The frames are clipped at 1.0, as a sensor clips.
+pub fn focus_stack_dngs(spec: &FocusStackSpec) -> Result<(Vec<Vec<u8>>, FocusStack)> {
+    let stack = focus_stack(spec);
+    let to_xyz_d50 = lightcraft_color::bradford(lightcraft_color::D65, lightcraft_color::D50).mul(&lightcraft_color::REC2020.to_xyz());
+    let color = FrameColor::Linear { to_xyz_d50 };
+    let meta = Metadata {
+        make: Some("LightCraft".into()),
+        model: Some("Synthetic Focus Stack".into()),
+        exposure_time: Some(1.0 / 125.0),
+        f_number: Some(5.6),
+        iso: Some(100),
+        ..Default::default()
+    };
+    let dngs =
+        stack.frames.iter().map(|f| write_linear_dng(f, &color, Orientation::Normal, &meta, 0.0, DngSamples::U16, &[])).collect::<Result<_>>()?;
+    Ok((dngs, stack))
 }
 
 /// A focus stack of a textured scene with known depth: a far wall, a ground plane, a box at 3 m and a disc at 1.2 m,

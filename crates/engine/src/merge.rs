@@ -1,19 +1,25 @@
-//! Photo Merge (HDR, Panorama, HDR Panorama) in the library.
+//! Photo Merge (HDR, Panorama, HDR Panorama, Focus Stack) in the library.
 //!
 //! A merge is planned from the session ([`crate::Session::plan_merge`] → [`MergeJob`], which is
 //! `Send` and self-contained), run anywhere (a worker thread in the app, inline for the CLI/MCP:
 //! [`MergeJob::run`], with progress and cancellation), and finished on the session
 //! ([`crate::Session::finish_merge`]): the DNG is written next to the first source photo
-//! (`<name>-HDR.dng`, `-Pano.dng`, `-HDR-Pano.dng`), imported, selected, and given Auto Settings /
+//! (`<name>-HDR.dng`, `-Pano.dng`, `-HDR-Pano.dng`, `-Focus.dng`), imported, selected, and given Auto Settings /
 //! the auto-crop rectangle when asked. A *preview* run works on ≤ 1024 px frames and returns a
 //! rendered image (with the deghost overlay when asked) instead of a file.
+//!
+//! A full-size focus stack streams its photos ([`StreamedFrames`]): each is read and decoded when the merge needs it
+//! (three or four times) and dropped after, so memory does not grow with the number of photos. What it needs
+//! ([`focus_need`]) is checked against the merge's memory before any photo is read, and again with the first photo's
+//! real size; a stack that would not fit is refused with the memory it needs and has.
 
 use std::sync::Arc;
 
 use lightcraft_catalog::{PhotoId, Source};
 use lightcraft_develop::DevelopSettings;
+use lightcraft_merge::focus::FocusFrames;
 use lightcraft_merge::pano::{MAX_MEGAPIXELS, MIN_MEGAPIXELS};
-use lightcraft_merge::{Deghost, Frame, HdrOptions, PanoOptions, Projection};
+use lightcraft_merge::{Deghost, FocusOptions, Frame, HdrOptions, MergeError, PanoOptions, Projection};
 use lightcraft_pipeline::{Quality, RenderRequest, SourceInfo};
 use lightcraft_raster::{Rgb32f, Rgba8};
 use serde::{Deserialize, Serialize};
@@ -43,6 +49,10 @@ pub enum MergeKind {
         pano: PanoOptions,
         bracket: usize,
     },
+    /// A focus stack: photos focused at different distances merged into one sharp everywhere.
+    Focus {
+        focus: FocusOptions,
+    },
 }
 
 impl MergeKind {
@@ -51,6 +61,7 @@ impl MergeKind {
             MergeKind::Hdr { .. } => "HDR",
             MergeKind::Panorama { .. } => "Pano",
             MergeKind::HdrPanorama { .. } => "HDR-Pano",
+            MergeKind::Focus { .. } => "Focus",
         }
     }
     fn min_photos(&self) -> usize {
@@ -85,6 +96,11 @@ pub struct MergeJob {
     /// `Some(edge)`: preview at that frame size; `None`: the full-resolution merge.
     pub preview: Option<usize>,
     pub read: ByteReader,
+    /// The memory (bytes) the merge may use ([`merge_memory`]); a full-size focus stack that needs more is refused.
+    pub room: f64,
+    /// The first photo's size in the library (pixels), when known: a focus stack's memory is checked with it before
+    /// any photo is read.
+    pub size: Option<(usize, usize)>,
 }
 
 /// What a merge produced.
@@ -180,6 +196,32 @@ impl MergeJob {
                     None,
                 )
             }
+            MergeKind::Focus { focus } => {
+                let mut r = if self.preview.is_some() {
+                    // ≤ 1024 px frames (12 MB each at most): read once, in parallel, and held
+                    let frames = self.load(false, progress, (0.0, 0.3))?;
+                    let named: Vec<(String, Frame)> = self.sources.iter().map(|(_, p)| file_name(p).to_string()).zip(frames).collect();
+                    lightcraft_merge::merge_focus(&named, focus, &sub(0.3, 0.9))
+                } else {
+                    check_focus_count(self.sources.len()).map_err(err)?;
+                    if let Some((w, h)) = self.size {
+                        check_focus_memory(w, h, self.sources.len(), self.room).map_err(err)?;
+                    }
+                    let frames = StreamedFrames { job: self, checked: std::sync::atomic::AtomicBool::new(false) };
+                    lightcraft_merge::merge_focus(&frames, focus, &sub(0.0, 0.9))
+                }
+                .map_err(err)?;
+                lens = std::mem::take(&mut r.lens);
+                let (w, h) = (r.image.width, r.image.height);
+                let info = json!({
+                    "reference": self.sources[r.reference].0.0,
+                    "aligned": r.aligned,
+                    "alignment": r.alignments.iter().map(|a| json!({"model": a.model, "inliers": a.inliers, "rmsPx": a.rms})).collect::<Vec<_>>(),
+                    "sharpest": sharpest_shares(&r.depth, &self.sources),
+                    "memory": {"needBytes": focus_need(w, h, self.sources.len()), "budgetBytes": self.room.max(0.0) as u64},
+                });
+                (r.image, r.color, r.orientation, r.metadata, r.baseline_exposure, lightcraft_merge::DngSamples::U16, None, info, None)
+            }
             MergeKind::HdrPanorama { hdr, pano, bracket } => {
                 let frames = self.load(false, progress, (0.0, 0.2))?;
                 let b =
@@ -239,8 +281,7 @@ impl MergeJob {
         }
         let mut metadata = metadata;
         if self.finish.stack {
-            let names: Vec<&str> =
-                self.sources.iter().map(|(_, p)| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p)).collect();
+            let names: Vec<&str> = self.sources.iter().map(|(_, p)| file_name(p)).collect();
             metadata.caption = Some(format!("Merged from {}", names.join(", ")));
         }
         metadata.software = Some("LightCraft Photo Merge".into());
@@ -254,6 +295,99 @@ impl MergeJob {
         progress(1.0, "Done");
         Ok(MergeOutput { dng, preview, crop, info })
     }
+}
+
+/// A path's file name (the path itself when it has none), as messages name photos.
+fn file_name(path: &str) -> &str {
+    std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
+}
+
+/// A full-size focus stack's photos, read from their files and decoded each time the merge asks for one, so no more
+/// than one is held at a time ([`lightcraft_merge::focus::FocusFrames`]). The first photo decoded checks the stack's
+/// memory with its real size ([`check_focus_memory`]).
+struct StreamedFrames<'a> {
+    job: &'a MergeJob,
+    checked: std::sync::atomic::AtomicBool,
+}
+
+impl FocusFrames for StreamedFrames<'_> {
+    fn count(&self) -> usize {
+        self.job.sources.len()
+    }
+
+    fn name(&self, index: usize) -> String {
+        self.job.sources.get(index).map(|(_, p)| file_name(p).to_string()).unwrap_or_default()
+    }
+
+    fn frame(&self, index: usize) -> lightcraft_merge::Result<std::borrow::Cow<'_, Frame>> {
+        let (_, path) = self.job.sources.get(index).ok_or_else(|| MergeError::Mismatch(format!("no photo {index} in the stack")))?;
+        let name = file_name(path);
+        let bytes = (self.job.read)(path).map_err(|e| MergeError::Decode(format!("{name}: {e}")))?;
+        // a raw without colour matrices of its own starts from the colour it has when opened alone (#965)
+        let f = lightcraft_merge::load_frame_with(&bytes, None, false, &crate::camera_preview::starting_colour_tags)
+            .map_err(|e| MergeError::Decode(format!("{name}: {e}")))?;
+        drop(bytes);
+        if !self.checked.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            check_focus_memory(f.width(), f.height(), self.count(), self.job.room)?;
+        }
+        Ok(std::borrow::Cow::Owned(f))
+    }
+}
+
+/// Bytes per pixel a full-size focus stack needs beside the merge's own working set
+/// ([`lightcraft_merge::focus::working_bytes`]): the photo being decoded (its file's bytes, the decoder's raw
+/// buffers and the decoded frame before the merge takes it) while the merge still holds its state. Measured as the
+/// peak resident size of streamed merges of generated 16-bit DNG stacks (one malloc arena) and rounded up; see
+/// `tests::merge::focus_memory_does_not_grow_with_the_number_of_photos`.
+pub const FOCUS_DECODE_BYTES_PER_PIXEL: u64 = 40;
+
+/// Memory (bytes) a full-size focus stack of `frames` photos of `w × h` pixels needs.
+pub fn focus_need(w: usize, h: usize, frames: usize) -> u64 {
+    lightcraft_merge::focus::working_bytes(w, h, frames)
+        .saturating_add((w as u64).saturating_mul(h as u64).saturating_mul(FOCUS_DECODE_BYTES_PER_PIXEL))
+}
+
+/// Refuses a focus stack of more photos than the merge takes ([`lightcraft_merge::focus::MAX_FRAMES`]) or fewer than
+/// it needs, before any photo is read.
+fn check_focus_count(n: usize) -> std::result::Result<(), MergeError> {
+    use lightcraft_merge::focus::{MAX_FRAMES, MIN_FRAMES};
+    if n < MIN_FRAMES {
+        return Err(MergeError::Refused(format!("a focus stack needs at least {MIN_FRAMES} photos; {n} selected")));
+    }
+    if n > MAX_FRAMES {
+        return Err(MergeError::Refused(format!("a focus stack takes at most {MAX_FRAMES} photos; {n} selected: merge fewer photos")));
+    }
+    Ok(())
+}
+
+/// Refuses a full-size focus stack that would not fit in `room` bytes ([`merge_memory`]), naming what it needs and
+/// what it has.
+pub(crate) fn check_focus_memory(w: usize, h: usize, frames: usize, room: f64) -> std::result::Result<(), MergeError> {
+    let need = focus_need(w, h, frames) as f64;
+    // a NaN room is refused too
+    if need <= room {
+        return Ok(());
+    }
+    let mb = |b: f64| b / (1u64 << 20) as f64;
+    let mp = (w as f64 * h as f64 / 1e6 * 10.0).round() / 10.0;
+    Err(MergeError::Refused(format!(
+        "not enough memory for this focus stack: {frames} photos of {mp} MP need about {:.0} MB, {}; merge smaller photos",
+        mb(need).ceil(),
+        merge_budget(mb(room.max(0.0)).floor())
+    )))
+}
+
+/// Per source photo (in the job's order): the share of the result's pixels it was the sharpest photo for (the depth
+/// map); pixels without texture in any photo (all photos averaged there) count for none.
+fn sharpest_shares(depth: &[u16], sources: &[(PhotoId, String)]) -> Vec<Value> {
+    let mut counts = vec![0usize; sources.len()];
+    for d in depth {
+        if let Some(c) = counts.get_mut(usize::from(*d)) {
+            *c += 1;
+        }
+    }
+    let total = depth.len().max(1) as f64;
+    sources.iter().zip(counts).map(|((id, _), c)| json!({"id": id.0, "share": c as f64 / total})).collect()
 }
 
 /// `asked` is what the command asked for, `fit` what ran (held to memory): when the panorama came
@@ -545,6 +679,7 @@ pub fn parse(id: &str, p: &Value) -> Result<(MergeKind, MergeFinish)> {
     };
     let kind = match id {
         "merge.hdr" => MergeKind::Hdr { hdr },
+        "merge.focus" => MergeKind::Focus { focus: FocusOptions { align: hdr.align } },
         "merge.panorama" => MergeKind::Panorama { pano },
         _ => MergeKind::HdrPanorama { hdr, pano, bracket: p.get("bracket").and_then(Value::as_u64).unwrap_or(0) as usize },
     };
@@ -572,11 +707,57 @@ impl Session {
         if sources.len() < kind.min_photos() {
             return Err(EngineError::Other(format!("select at least {} photos to merge", kind.min_photos())));
         }
+        let room = merge_memory(crate::memory::total_ram());
+        let first = sources.first().and_then(|(id, _)| self.catalog.photo(*id)).map(|p| (p.width as usize, p.height as usize));
+        let size = first.filter(|(w, h)| *w > 0 && *h > 0);
+        if matches!(kind, MergeKind::Focus { .. }) {
+            self.check_focus(&sources, if preview { None } else { Some(room) })?;
+        }
         let read: ByteReader = match &self.media.file_bytes {
             Some(r) => r.clone(),
             None => Arc::new(|path: &str| std::fs::read(path).map_err(|e| format!("{path}: {e}"))),
         };
-        Ok(MergeJob { kind, finish, sources, preview: preview.then_some(PREVIEW_EDGE), read })
+        Ok(MergeJob { kind, finish, sources, preview: preview.then_some(PREVIEW_EDGE), read, room, size })
+    }
+
+    /// The refusals of a focus stack that need no photo decoded: too many photos, photos of different sizes or from
+    /// different cameras (they are blended pixel by pixel in one camera's colour), files that are gone or can't be
+    /// opened, and (`room`: a full-size merge) a stack that would not fit in memory.
+    fn check_focus(&self, sources: &[(PhotoId, String)], room: Option<f64>) -> Result<()> {
+        check_focus_count(sources.len()).map_err(|e| EngineError::Other(e.to_string()))?;
+        let photos: Vec<&lightcraft_catalog::Photo> = sources.iter().filter_map(|(id, _)| self.catalog.photo(*id).map(|p| p.as_ref())).collect();
+        let Some(first) = photos.first() else { return Ok(()) };
+        // sizes as the library has them; a photo turned upright (portrait) counts as the same size
+        let dims = |p: &lightcraft_catalog::Photo| (p.width.max(p.height), p.width.min(p.height));
+        for p in &photos[1..] {
+            if p.width > 0 && first.width > 0 && dims(p) != dims(first) {
+                return Err(EngineError::Other(format!(
+                    "a focus stack needs photos of the same size: {} is {} × {}, {} is {} × {}",
+                    p.file_name, p.width, p.height, first.file_name, first.width, first.height
+                )));
+            }
+            if !p.meta.camera.is_empty() && !first.meta.camera.is_empty() && p.meta.camera != first.meta.camera {
+                return Err(EngineError::Other(format!(
+                    "a focus stack needs photos from one camera: {} is from {}, {} from {}",
+                    p.file_name, p.meta.camera, first.file_name, first.meta.camera
+                )));
+            }
+        }
+        // files read through the host (the web build) are checked when read
+        if self.media.file_bytes.is_none() {
+            for (_, path) in sources {
+                if let Err(e) = std::fs::File::open(path) {
+                    return Err(EngineError::Other(format!("could not read {}: {e}", file_name(path))));
+                }
+            }
+        }
+        if let Some(room) = room
+            && first.width > 0
+            && first.height > 0
+        {
+            check_focus_memory(first.width as usize, first.height as usize, sources.len(), room).map_err(|e| EngineError::Other(e.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Write a finished (non-preview) merge next to its first source, import it, select it and

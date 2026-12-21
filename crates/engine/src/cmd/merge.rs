@@ -1,4 +1,4 @@
-//! Photo Merge commands: `merge.hdr`, `merge.panorama`, `merge.hdrPanorama`, `merge.hdrBatch`.
+//! Photo Merge commands: `merge.hdr`, `merge.panorama`, `merge.hdrPanorama`, `merge.hdrBatch`, `merge.focus`.
 //!
 //! Run synchronously here (CLI, MCP, control channel); the desktop UI plans the same job with
 //! [`Session::plan_merge`] and runs it on a worker thread. `preview: true` merges ≤ 1024 px frames
@@ -70,6 +70,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{ids?, align=true, deghost=none|low|medium|high, autoSettings=true, stack=false, preview=false, showOverlay=false, previewPath?}",
             can_merge,
             |s, p| run(s, "merge.hdr", p)
+        ),
+        cmd!(
+            "merge.focus",
+            "Focus Stack",
+            [],
+            None,
+            "{ids?, align=true, autoSettings=true, stack=false, preview=false, previewPath?}: photos of one scene focused at different distances (2 to 100, one camera, one size) → one linear DNG sharp everywhere, <first>-Focus.dng next to the first photo, imported and selected → {id, path, reference, aligned, alignment, sharpest: [{id, share}], memory: {needBytes, budgetBytes}, …}; refused before any photo is decoded when the stack would not fit in memory",
+            can_merge,
+            |s, p| run(s, "merge.focus", p)
         ),
         cmd!(
             "merge.panorama",
