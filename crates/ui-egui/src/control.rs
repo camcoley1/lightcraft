@@ -393,6 +393,7 @@ fn dialog_stays_open<T>(app: &LightcraftApp, d: &crate::state::Dialog, r: &Resul
             )))
         || (r.is_ok() && crate::panels::dialogs::keeps_open(app, d))
         || (r.is_err() && crate::lightroom_destination::keeps_open_on_error(app, d))
+        || (r.is_err() && matches!(d, crate::state::Dialog::Merge { opts } if opts.is_focus()))
 }
 
 /// Why `ui.set` refuses the UI state `u` it was asked for, if it does.
@@ -609,6 +610,8 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                 match (&r, &d) {
                     (Err(e), crate::state::Dialog::TextPrompt { .. }) => app.toast_error(ctx, e.clone()),
                     (Ok(made), crate::state::Dialog::TextPrompt { .. }) => crate::dialogs::toast_created_folder(app, ctx, &d, made),
+                    // a refused focus stack says why in its dialog, as with its button
+                    (Err(e), crate::state::Dialog::Merge { opts }) if opts.is_focus() => app.merge.error = Some(e.clone()),
                     _ => {}
                 }
                 if dialog_stays_open(app, &d, &r)

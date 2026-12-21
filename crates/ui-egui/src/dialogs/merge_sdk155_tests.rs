@@ -272,3 +272,28 @@ fn sdk155_merge_track_pointer_keyboard_and_label_reset_preserve_value_contract()
     h.settle();
     assert_eq!(h.opts.boundary_warp, 0.0, "double-click label still resets the draft");
 }
+
+#[test]
+fn sdk155_merge_focus_shows_align_settings_and_stack_only() {
+    let mut h = Controls::new("merge.focus");
+    for id in ["check:merge.align", "check:merge.autoSettings", "check:merge.stack"] {
+        assert!(h.has(id), "{id}");
+    }
+    for id in [
+        "button:mergeProjection-0",
+        "slider:merge.boundaryWarp",
+        "check:merge.fillEdges",
+        "check:merge.autoCrop",
+        "button:mergeDeghost-0",
+        "check:merge.showOverlay",
+        "slider:merge.bracket",
+    ] {
+        assert!(!h.has(id), "{id} is not a focus stack option");
+    }
+    h.click("check:merge.align");
+    assert!(!h.opts.align);
+    h.focus("check:merge.align");
+    h.key(Key::Space, Modifiers::NONE);
+    assert!(h.opts.align, "focused SDK checkbox activates from the keyboard");
+    assert_eq!(h.opts.deghost, "none", "hidden HDR options are left as they were");
+}

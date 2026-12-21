@@ -99,6 +99,7 @@ mod mask_effects;
 mod masking;
 mod masking_layout;
 mod menubar;
+mod merge_focus;
 mod merge_preview;
 mod missing_sweep;
 mod mixer_picker;

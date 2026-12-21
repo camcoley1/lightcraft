@@ -1157,6 +1157,12 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
                 *error = Some(e);
             }
         }
+        // a focus stack refused before it starts (too many photos, not enough memory, a file gone) stays open and says
+        // why in the dialog
+        Err(e) if matches!(&dlg, Dialog::Merge { opts } if opts.is_focus()) => {
+            app.merge.error = Some(e.clone());
+            app.toast_error(ctx, e);
+        }
         // a Rename Group (or profile rename / move) prompt asked in another library closes: no other name makes it go through
         Err(e)
             if matches!(&dlg, Dialog::TextPrompt { command, params, .. }

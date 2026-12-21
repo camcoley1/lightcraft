@@ -1,4 +1,4 @@
-# Photo Merge (HDR, Panorama, HDR Panorama)
+# Photo Merge (HDR, Panorama, HDR Panorama, Focus Stack)
 
 `crates/merge` (layer L3, no UI dependencies) implements the algorithms; `crates/engine/src/merge.rs`
 plans, runs and finishes merges in the library; the desktop UI shows a dialog with a live preview.
@@ -7,7 +7,7 @@ All algorithms are our own implementations from published papers (cited in the m
 ## Using it
 
 - **App:** select the photos, then *Photo Merge ▸ HDR…* (`Ctrl+H`), *Panorama…* (`Ctrl+M`) or
-  *HDR Panorama…* from the photo context menu (or the `dialog.merge*` commands). The dialog previews
+  *HDR Panorama…* or *Focus Stack…* from the photo context menu (or the `dialog.merge*` commands). The dialog previews
   the merge at ≤ 1024 px and re-runs the preview when an option changes (the outdated preview stops at its next photo, and the new one starts once it has, so a slider drag runs one preview at a time); as in Lightroom, a click on the preview
   zooms in on that point (drag to pan, click again to fit), and it stays there while options change; *Merge* runs the full merge
   in the background (a row in the activity stack shows its progress, with ✕ to stop it). The result is written next to the first photo as
@@ -20,9 +20,35 @@ All algorithms are our own implementations from published papers (cited in the m
   - `merge.panorama {ids?, projection=auto|spherical|cylindrical|perspective, boundaryWarp=0..100, autoCrop=false, fillEdges=false, autoSettings=true, maxMegapixels=512 (also the most: a larger one, or 0 or less, is taken as 512; the output keeps the photos' own resolution up to it), preview, previewPath?}`
   - `merge.hdrPanorama {ids?, bracket=0 (from EXIF), …both sets of options}`
   - `merge.hdrBatch {ids?, align, deghost, autoSettings, stack}` → `{merged: [{id, path, …}], failed: [{photos, error}]}`
-- **CLI:** `lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [options] FILES…` (`hdr-batch` finds the brackets
+  - `merge.focus {ids?, align=true, autoSettings=true, stack=false, preview=false, previewPath?}` → `{id, path, reference, aligned, alignment, sharpest: [{id, share}], memory: {needBytes, budgetBytes}, …}` (see Focus Stack below)
+- **CLI:** `lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch|focus [options] FILES…` (`hdr-batch` finds the brackets
   among the files, e.g. a whole folder);
-  `lightcraft-cli synth-merge hdr|panorama -o DIR` writes synthetic inputs (procedural scene).
+  `lightcraft-cli synth-merge hdr|panorama|focus -o DIR` writes synthetic inputs (procedural scene).
+
+## Focus Stack
+
+Photos of one scene focused at different distances are merged into one photo sharp everywhere
+(`lightcraft_merge::focus::merge_focus`; the method and its accepted motion are in that module's documentation). The
+result is a 16-bit linear DNG, `<first>-Focus.dng`, written next to the first photo and added like an HDR result
+(selected, Auto Settings when asked, Create Stack when asked; Undo removes it from the library and leaves the file).
+
+- **Dialog:** *Photo Merge ▸ Focus Stack…* lists the photos by name, offers Auto Align, Auto Settings and Create
+  Stack, previews the merge at ≤ 1024 px, and states the memory the full-size merge needs against the merge's budget.
+  The full merge runs in the activity stack; ✕ there stops it, and a stopped merge writes and adds nothing (also when
+  the stop comes after the merge's last progress check: its result is dropped before anything is written).
+- **Refused before any photo is decoded:** fewer than 2 or more than 100 photos; photos of different sizes (a photo
+  turned upright counts as the same size); photos from different cameras (they are blended pixel by pixel in the
+  reference photo's camera colour); a file that is gone or can't be opened; a stack that would not fit in memory.
+  A file that opens but does not decode fails the merge at its first read, naming it. A photo that can't be aligned
+  with the others fails the merge, naming it; it is never blended in or left out.
+- **Memory:** a full-size merge streams its photos: each is read from its file and decoded when the merge needs it
+  (three times, the reference photo four) and dropped after, so memory does not grow with the number of photos. It
+  needs `focus_need(w, h, n)` = `working_bytes(w, h, n)` (120 bytes a pixel plus 1 MB a photo,
+  `lightcraft_merge::focus`) plus `FOCUS_DECODE_BYTES_PER_PIXEL` (40 bytes a pixel: the photo being decoded), about
+  3.6 GB for 20 photos of 24 MP and 6.8 GB of 45 MP. The budget is the one panoramas have: three quarters of the
+  computer's memory (or its cgroup limit) less the app's caches, so about 11 GB on a 16 GB computer. A stack above
+  it is refused with what it needs and has. Decoding each photo three times costs time (about a decode per photo
+  per pass); the preview, at ≤ 1024 px, reads each photo once and holds them.
 
 ## Panorama inclusion diagnostics
 

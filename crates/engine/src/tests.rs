@@ -54,6 +54,7 @@ mod map;
 mod mask_effects;
 mod mask_geometry;
 mod merge;
+mod merge_focus;
 mod move_to_share;
 mod negative;
 #[cfg(unix)]

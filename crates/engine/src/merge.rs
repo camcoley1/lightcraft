@@ -844,6 +844,14 @@ impl Session {
         Ok(info)
     }
 
+    /// What a full-size focus stack of `ids` needs and may use (bytes: [`focus_need`] and the merge's memory), from
+    /// the first photo's size in the library; `None` when that size is unknown.
+    pub fn focus_memory(&self, ids: &[PhotoId]) -> Option<(u64, u64)> {
+        let n = ids.iter().collect::<std::collections::HashSet<_>>().len();
+        let p = self.catalog.photo(*ids.first()?)?;
+        (p.width > 0 && p.height > 0).then(|| (focus_need(p.width as usize, p.height as usize, n), merge_memory(crate::memory::total_ram()) as u64))
+    }
+
     /// Plan, run and finish a merge synchronously (CLI, MCP, control channel).
     pub fn merge_now(&mut self, kind: MergeKind, finish: MergeFinish, ids: &[PhotoId]) -> Result<Value> {
         let job = self.plan_merge(kind, finish, ids, false)?;

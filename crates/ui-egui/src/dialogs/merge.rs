@@ -1,5 +1,5 @@
-//! Photo Merge in the UI: the HDR / Panorama / HDR Panorama dialog (options + live preview) and
-//! the background merge jobs.
+//! Photo Merge in the UI: the HDR / Panorama / HDR Panorama / Focus Stack dialog (options + live
+//! preview) and the background merge jobs.
 //!
 //! Previews and the final merge run [`lightcraft_engine::merge::MergeJob`]s on worker threads with
 //! progress and cancellation; the window stays responsive. Changing an option cancels the running
@@ -30,7 +30,7 @@ use crate::LightcraftApp;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MergeDialog {
-    /// "merge.hdr" | "merge.panorama" | "merge.hdrPanorama".
+    /// "merge.hdr" | "merge.panorama" | "merge.hdrPanorama" | "merge.focus".
     pub command: String,
     pub align: bool,
     /// none | low | medium | high
@@ -73,14 +73,18 @@ impl MergeDialog {
         match self.command.as_str() {
             "merge.panorama" => "Panorama Merge Preview",
             "merge.hdrPanorama" => "HDR Panorama Merge Preview",
+            "merge.focus" => "Focus Stack Merge Preview",
             _ => "HDR Merge Preview",
         }
     }
     pub fn is_hdr(&self) -> bool {
-        self.command != "merge.panorama"
+        matches!(self.command.as_str(), "merge.hdr" | "merge.hdrPanorama")
     }
     pub fn is_pano(&self) -> bool {
-        self.command != "merge.hdr"
+        matches!(self.command.as_str(), "merge.panorama" | "merge.hdrPanorama")
+    }
+    pub fn is_focus(&self) -> bool {
+        self.command == "merge.focus"
     }
     pub fn params(&self) -> Value {
         serde_json::to_value(self).unwrap_or_default()
@@ -342,13 +346,15 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
         match t.rx.try_recv() {
             Ok(r) => {
                 let Some(t) = app.merge.final_task.take() else { return };
-                let what = crate::i18n::tr(if t.options.command == "merge.panorama" {
-                    "Panorama"
-                } else if t.options.command == "merge.hdrPanorama" {
-                    "HDR panorama"
-                } else {
-                    "HDR"
+                let what = crate::i18n::tr(match t.options.command.as_str() {
+                    "merge.panorama" => "Panorama",
+                    "merge.hdrPanorama" => "HDR panorama",
+                    "merge.focus" => "Focus stack",
+                    _ => "HDR",
                 });
+                // A merge cancelled after its last progress check still finishes its run: what it made is dropped
+                // here, before anything is written or added, so a cancel leaves nothing behind.
+                let r = r.and_then(|out| if t.cancel.load(Ordering::Relaxed) { Err("cancelled".to_string()) } else { Ok(out) });
                 match r.map_err(lightcraft_engine::EngineError::Other).and_then(|out| app.session.finish_merge(&t.job, out)) {
                     Ok(v) => finished(app, ctx, what, v),
                     Err(_) if t.cancel.load(Ordering::Relaxed) => {
@@ -566,13 +572,23 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 }
             }
             if let Some(e) = &app.merge.error {
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, e, t.font(13.0), t.text);
+                if opts.is_focus() {
+                    // a real label, so screen readers hear why (a refusal arrives away from focus)
+                    let at = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 32.0, 60.0));
+                    let text = egui::RichText::new(e.as_str()).font(t.font(13.0)).color(t.text);
+                    let shown = ui.place(at, egui::Label::new(text).wrap().selectable(false));
+                    crate::widgets::announce_live(&shown);
+                } else {
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, e, t.font(13.0), t.text);
+                }
             }
             // A previous preview may stay visible while the options change. Only describe
             // inclusions once this preview is current and its replacement has finished.
             let info = app.merge.preview.as_ref().filter(|p| p.2 == *opts && app.merge.preview_task.is_none()).map(|p| &p.3);
             if let Some(info) = info {
-                let txt = if opts.is_pano() {
+                let txt = if opts.is_focus() {
+                    crate::i18n::tr_format!("{} photos", info["alignment"].as_array().map_or(0, Vec::len))
+                } else if opts.is_pano() {
                     crate::i18n::tr_format!(
                         "{} photos · {} · {:.0}° × {:.0}°",
                         info["used"].as_array().map_or(0, Vec::len),
@@ -592,6 +608,17 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 if opts.is_pano() {
                     omitted_photos(ui, info);
                 }
+                if opts.is_focus() && opts.align && info["aligned"] == json!(false) {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::tr("Not aligned: the photos show no texture to align them by.")).color(t.caution),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+            if opts.is_focus() {
+                focus_photos(app, ui);
             }
         });
         ui.add_space(12.0);
@@ -601,6 +628,51 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
             options(ui, opts, app.merge.ids.len());
         });
     });
+}
+
+/// A focus stack's photos, by file name (each one's full path on hover), and the memory the full-size merge needs
+/// against what the merge may use, so a stack too large for this computer is named before Merge is pressed.
+fn focus_photos(app: &LightcraftApp, ui: &mut egui::Ui) {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let paths: Vec<String> = app
+        .merge
+        .ids
+        .iter()
+        .filter_map(|id| match &app.session.catalog.photo(*id)?.source {
+            lightcraft_catalog::Source::File { path } => Some(path.clone()),
+            lightcraft_catalog::Source::Demo { .. } => None,
+        })
+        .collect();
+    Text::new(crate::i18n::tr("Photos").to_owned()).shade(Shade::Muted).show(ui);
+    egui::ScrollArea::vertical().id_salt("merge-focus-photos").max_height(76.0).show(ui, |ui| {
+        for path in &paths {
+            let name = std::path::Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path);
+            ui.add(egui::Label::new(name).wrap()).on_hover_text(path.as_str());
+        }
+    });
+    if let Some((need, budget)) = app.session.focus_memory(&app.merge.ids) {
+        let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+        let (text, color) = if need > budget {
+            (
+                crate::i18n::tr_format!(
+                    "Not enough memory: the merge needs about {need} GB, and its budget on this computer is {budget} GB. Merge smaller photos.",
+                    need = format!("{:.1}", gb(need)),
+                    budget = format!("{:.1}", gb(budget))
+                ),
+                t.caution,
+            )
+        } else {
+            (
+                crate::i18n::tr_format!(
+                    "The merge needs about {need} GB of memory (budget {budget} GB).",
+                    need = format!("{:.1}", gb(need)),
+                    budget = format!("{:.1}", gb(budget))
+                ),
+                t.text_dim,
+            )
+        };
+        ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
+    }
 }
 
 /// What the dialog says when JPEG (or other display-encoded) brackets are merged without undoing the camera's tone
@@ -685,6 +757,10 @@ fn options(ui: &mut egui::Ui, opts: &mut MergeDialog, photo_count: usize) {
         }
         check(ui, "check:merge.fillEdges", "Fill Edges", &mut draft.fill_edges, true);
         check(ui, "check:merge.autoCrop", "Auto Crop", &mut draft.auto_crop, true);
+        ui.add_space(4.0);
+    }
+    if draft.is_focus() {
+        check(ui, "check:merge.align", "Auto Align", &mut draft.align, true);
         ui.add_space(4.0);
     }
     if draft.is_hdr() {

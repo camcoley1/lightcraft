@@ -5,8 +5,8 @@
 //! lightcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--connect [ADDR]] [--demo] [--library DIR] [--command-tools] [FILES/FOLDERS…]
 //! lightcraft-cli render <in> -o <out> [--set control=value]… [--settings FILE.json|FILE.lcpreset] [--preset ID] [--size N] [--quality Q]
 //! lightcraft-cli snapshot [--library DIR | --demo] [--script FILE.jsonl] [-o OUT.png] [--size WxH] [--scale S] [FILES…]
-//! lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
-//! lightcraft-cli synth-merge hdr|panorama -o DIR
+//! lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch|focus [OPTIONS] FILES…
+//! lightcraft-cli synth-merge hdr|panorama|focus -o DIR
 //! lightcraft-cli denoise-serve [--model ID] [--models DIR] [--listen ADDR] [--token-env VAR] [--run-on auto|gpu|cpu]
 //! lightcraft-cli commands [--json]
 //! lightcraft-cli controls [--json]
@@ -91,17 +91,21 @@ USAGE:
         -o, --output OUT  PNG path (a final screenshot is written here if the script took none)
         --size WxH        window size in points (default 1600x1000)
         --scale S         pixels per point (default 1)
-  lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch [OPTIONS] FILES…
-      Photo Merge: writes <first>-HDR.dng / -Pano.dng / -HDR-Pano.dng next to the first file and
-      prints the result as JSON. hdr-batch merges each bracket set among the files (photos taken
-      less than a second apart at different exposures), e.g. a whole folder. Options:
+  lightcraft-cli merge hdr|panorama|hdr-panorama|hdr-batch|focus [OPTIONS] FILES…
+      Photo Merge: writes <first>-HDR.dng / -Pano.dng / -HDR-Pano.dng / -Focus.dng next to the first
+      file and prints the result as JSON. hdr-batch merges each bracket set among the files (photos
+      taken less than a second apart at different exposures), e.g. a whole folder. focus merges
+      photos focused at different distances (2 to 100, one camera, one size) into one sharp
+      everywhere; a stack that would not fit in memory is refused before it starts. Options:
         --deghost none|low|medium|high   --no-align   --bracket N (HDR panorama)
         --projection auto|spherical|cylindrical|perspective   --boundary-warp 0..100
         --auto-crop   --fill-edges   --no-auto-settings
         --max-megapixels N   (panorama, hdr-panorama) largest output size in megapixels
         --preview OUT.png   only render a ≤ 1024 px preview (nothing written next to the files)
-  lightcraft-cli synth-merge hdr|panorama -o DIR
-      Write synthetic merge inputs (procedural scene; bracketed DNGs or overlapping PNG views).
+  lightcraft-cli synth-merge hdr|panorama|focus -o DIR [--size WxH] [--frames N]
+      Write synthetic merge inputs (procedural scene; bracketed DNGs, overlapping PNG views or a
+      focus stack of DNGs focused from near to far; focus only: --size, default 640x480, and
+      --frames, default 5).
   lightcraft-cli denoise-serve [OPTIONS]
       Run AI Denoise tiles for LightCraft on other computers (LIGHTCRAFT_DENOISE_URL=<this host>:7990 and
       LIGHTCRAFT_DENOISE_TOKEN there; see docs/denoise.md). Serves the installed model selected in Settings,
@@ -479,7 +483,8 @@ fn merge(args: &[String]) -> Result<(), String> {
         Some("panorama" | "pano") => "merge.panorama",
         Some("hdr-panorama") => "merge.hdrPanorama",
         Some("hdr-batch") => "merge.hdrBatch",
-        _ => return Err("merge: expected hdr, panorama, hdr-panorama or hdr-batch".into()),
+        Some("focus") => "merge.focus",
+        _ => return Err("merge: expected hdr, panorama, hdr-panorama, hdr-batch or focus".into()),
     };
     let mut p = serde_json::Map::new();
     let mut files = Vec::new();
@@ -546,10 +551,23 @@ fn merge(args: &[String]) -> Result<(), String> {
 fn synth_merge(args: &[String]) -> Result<(), String> {
     let kind = args.first().map(String::as_str).unwrap_or("");
     let mut dir = None;
+    // focus stacks only: their size and number of photos
+    let (mut size, mut frames) = (None, None);
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "-o" | "--output" => dir = Some(take_value(args, &mut i, "-o")?.to_string()),
+            "--size" if kind == "focus" => {
+                let v = take_value(args, &mut i, "--size")?;
+                let parsed = v.split_once('x').and_then(|(w, h)| Some((w.parse::<usize>().ok()?, h.parse::<usize>().ok()?)));
+                size = Some(
+                    parsed.filter(|(w, h)| (64..=20_000).contains(w) && (64..=20_000).contains(h)).ok_or("--size: expected WxH, 64 to 20000 each")?,
+                );
+            }
+            "--frames" if kind == "focus" => {
+                let v = take_value(args, &mut i, "--frames")?;
+                frames = Some(v.parse::<usize>().ok().filter(|n| (2..=100).contains(n)).ok_or("--frames: expected 2 to 100")?);
+            }
             a => return Err(format!("unknown option `{a}`")),
         }
         i += 1;
@@ -579,7 +597,17 @@ fn synth_merge(args: &[String]) -> Result<(), String> {
                 written.push(p);
             }
         }
-        _ => return Err("synth-merge: expected hdr or panorama".into()),
+        "focus" => {
+            let (w, h) = size.unwrap_or((640, 480));
+            let spec = lightcraft_merge::synth::FocusStackSpec::new(w, h, frames.unwrap_or(5));
+            let (dngs, _) = lightcraft_merge::synth::focus_stack_dngs(&spec).map_err(|e| e.to_string())?;
+            for (k, b) in dngs.into_iter().enumerate() {
+                let p = Path::new(&dir).join(format!("focus-{k}.dng"));
+                std::fs::write(&p, b).map_err(|e| e.to_string())?;
+                written.push(p);
+            }
+        }
+        _ => return Err("synth-merge: expected hdr, panorama or focus".into()),
     }
     for p in written {
         println!("{}", p.display());
