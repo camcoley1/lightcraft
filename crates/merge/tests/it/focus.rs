@@ -312,10 +312,13 @@ impl FocusFrames for Streamed {
         self.reads[i].fetch_add(1, Ordering::Relaxed);
         let (dx, dy, k) = (0.7 * i as f32, -0.4 * i as f32, 1.0 - 0.002 * i as f32);
         let (cx, cy) = (self.w as f32 / 2.0, self.h as f32 / 2.0);
+        // the coarse pattern keeps its size on the ≤ 1200 px work image the features are found on
+        let s = (self.w.max(self.h) as f32 / 1200.0).max(1.0);
         let img = Rgb32f::from_fn(self.w, self.h, |x, y| {
             let (u, v) = (cx + (x as f32 - cx) / k + dx, cy + (y as f32 - cy) / k + dy);
+            let (a, b) = (u / s, v / s);
             let t = 0.3
-                + 0.12 * (0.31 * u + 1.3 * (0.05 * v).sin()).sin() * (0.27 * v + 1.1 * (0.04 * u).sin()).cos()
+                + 0.12 * (0.31 * a + 1.3 * (0.05 * b).sin()).sin() * (0.27 * b + 1.1 * (0.04 * a).sin()).cos()
                 + 0.05 * (0.9 * u).sin() * (0.7 * v).cos();
             [t, 0.9 * t, 0.8 * t]
         });
