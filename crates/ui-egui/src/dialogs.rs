@@ -1157,12 +1157,6 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
                 *error = Some(e);
             }
         }
-        // a focus stack refused before it starts (too many photos, not enough memory, a file gone) stays open and says
-        // why in the dialog
-        Err(e) if matches!(&dlg, Dialog::Merge { opts } if opts.is_focus()) => {
-            app.merge.error = Some(e.clone());
-            app.toast_error(ctx, e);
-        }
         // a Rename Group (or profile rename / move) prompt asked in another library closes: no other name makes it go through
         Err(e)
             if matches!(&dlg, Dialog::TextPrompt { command, params, .. }
@@ -1220,10 +1214,23 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
                 *error = None;
             }
         }
-        _ => closed = true,
+        r => closed = closes_after(app, ctx, dlg, r),
     }
 
     closed
+}
+
+/// Whether a dialog whose confirm no other case handles closes: yes, except a focus stack refused before it starts
+/// (too many photos, not enough memory, a file gone), which stays open and says why in the dialog.
+fn closes_after(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &Dialog, r: Result<serde_json::Value, String>) -> bool {
+    match (r, dlg) {
+        (Err(e), Dialog::Merge { opts }) if opts.is_focus() => {
+            app.merge.error = Some(e.clone());
+            app.toast_error(ctx, e);
+            false
+        }
+        _ => true,
+    }
 }
 
 /// The last frame a dialog was drawn and stayed open, for [`clicked_backdrop`].
