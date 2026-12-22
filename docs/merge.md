@@ -46,8 +46,10 @@ result is a 16-bit linear DNG, `<first>-Focus.dng`, written next to the first ph
   needs `focus_need(w, h, n)` = `working_bytes(w, h, n)` (120 bytes a pixel plus 1 MB a photo,
   `lightcraft_merge::focus`) plus `FOCUS_DECODE_BYTES_PER_PIXEL` (40 bytes a pixel: the photo being decoded), about
   3.6 GB for 20 photos of 24 MP and 6.8 GB of 45 MP. The budget is the one panoramas have: three quarters of the
-  computer's memory (or its cgroup limit) less the app's caches, so about 11 GB on a 16 GB computer. A stack above
-  it is refused with what it needs and has. Decoding each photo three times costs time (about a decode per photo
+  computer's memory (or its cgroup limit) less the app's caches: 9.1 GB on the 16 GB Linux machine it was measured
+  on, where photos up to about 57 MP pass. A stack above it is refused with what it needs and has. Measured there
+  (release CLI, generated 24 MP DNGs, whole process including the import): 2.49 GB peak for 3 photos and 2.55 GB
+  for 8 (2.40 and 2.41 GB with one malloc arena), against 3.84 GB stated, about 11.5 s per photo on 4 cores. Decoding each photo three times costs time (about a decode per photo
   per pass); the preview, at ≤ 1024 px, reads each photo once and holds them.
 
 ## Panorama inclusion diagnostics
