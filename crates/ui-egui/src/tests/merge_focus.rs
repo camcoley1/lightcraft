@@ -191,5 +191,16 @@ fn a_refused_focus_stack_says_why_in_the_dialog() {
     assert!(matches!(h.app.ui.dialog, Some(Dialog::Merge { .. })), "still open: {r}");
     assert!(h.app.merge.error.as_deref().is_some_and(|e| e.contains("focus-1.dng")));
     assert!(h.app.merge.final_task.is_none());
+    // the dialog's own Merge button: the same
+    h.app.merge.error = None;
+    let ok = h.app.widgets.iter().find(|(w, _)| w == "button:dialogOk").map(|(_, r)| r.center()).expect("a Merge button");
+    h.app.synthetic.push(egui::Event::PointerMoved(ok));
+    for pressed in [true, false] {
+        h.app.synthetic.push(egui::Event::PointerButton { pos: ok, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+    }
+    h.settle(T);
+    assert!(matches!(h.app.ui.dialog, Some(Dialog::Merge { .. })), "still open after Merge");
+    assert!(h.app.merge.error.as_deref().is_some_and(|e| e.contains("focus-1.dng")), "with the reason");
+    assert!(h.app.merge.final_task.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
