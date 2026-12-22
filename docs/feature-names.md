@@ -43,3 +43,7 @@ The three metadata fields for scanned film (#5897) are labelled **Film stock**, 
 ## Measure Selection as a Roll and Negative Measurement
 
 The button that measures several selected scans of film negatives together (#5780) is labelled **Measure Selection as a Roll**, and the settings group that holds a scan's measurement in the copy, paste, sync and preset checklists is **Negative Measurement** (its partner is **Convert Negative**). Both are plain descriptive words for what they do: a roll is a roll of film, and the measurement is the scan's measurement. They use no other product's feature name. Checked 2026-12-16 against the naming standard's rules; no trademark search was run, since no product name is used.
+
+## Focus Stack
+
+Photo Merge's merge of photos focused at different distances is labelled **Focus Stack…** in the Photo Merge menu (dialog title **Focus Stack Merge Preview**, results `<name>-Focus.dng`). "Focus stacking" is the general photographic name of the technique (the Wikipedia article "Focus stacking"), and unrelated products use it descriptively for their own feature: Helicon Focus ("software for focus stacking"), Luminar Neo (a Focus Stacking extension), the Focus Stacker app, Lumenzia (PreBlend [Focus Stack]). It is not on the naming standard's names list. Checked 2026-12-21 by a web search for those uses; no trademark register (USPTO, EUIPO, TMview, WIPO) was searched from the cloud machine that wrote the feature, so that part of rule 4 is still open and is listed in the job report for the owner.

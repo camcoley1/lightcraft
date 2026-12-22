@@ -178,7 +178,9 @@ fn a_refused_focus_stack_says_why_in_the_dialog() {
     let error = h.app.merge.error.clone().unwrap();
     assert!(error.contains("focus-1.dng"), "{error}");
     let nodes = tree(&h);
-    let said = named(&nodes, Role::Label, "focus-1.dng").expect("the reason is a label");
+    // (the photo list names focus-1.dng too: the reason is the label that says it can't be read)
+    let said = named(&nodes, Role::Label, "could not read").expect("the reason is a label");
+    assert!(said.label().or(said.value()).is_some_and(|l| l.contains("focus-1.dng")), "it names the photo");
     assert_eq!(said.live(), Some(Live::Polite), "and announced");
     assert!(h.painted_text().join("\n").contains("focus-1.dng"));
     // Merge: refused, the dialog stays with the reason

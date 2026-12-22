@@ -74,7 +74,8 @@ fn merge_focus_from_the_command_line_writes_a_sharper_dng_and_refuses_with_the_r
     sharper_than_every_photo(path, &stack);
     // refusals: one photo; a photo of another size
     let (ok, _, err) = cli(&["merge", "focus", &paths[0]]);
-    assert!(!ok && err.contains("at least 2"), "{err}");
+    // (a library of one photo: the command itself is unavailable, and says why)
+    assert!(!ok && (err.contains("at least 2") || err.contains("fewer than 2 photos")), "{err}");
     let small = d.join("small.dng");
     std::fs::write(&small, &focus_stack_dngs(&FocusStackSpec::new(160, 120, 2)).unwrap().0[0]).unwrap();
     let (ok, _, err) = cli(&["merge", "focus", &paths[0], &paths[1], small.to_str().unwrap()]);
