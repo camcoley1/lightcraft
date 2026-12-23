@@ -228,6 +228,68 @@ fn a_narrow_window_with_three_panels_open_tabs_the_inner_one_instead_of_overlapp
     assert!(tools.zip(presets).is_some_and(|(tools, presets)| apart(tools, presets)), "{tools:?} {presets:?}");
 }
 
+/// While a narrow window shows Presets as a tab of Tools' column, a command that opens or reveals one of the two
+/// brings its tab to the front (#5600); a panel opened in a wide window does not choose the tab of a narrow one.
+#[test]
+fn a_command_brings_its_panel_to_the_front_of_the_merged_columns() {
+    use crate::docking::{Panel, column_rect, columns};
+    use craft::behavior::dock::DockEdge;
+    let mut h = demo([1400.0, 900.0], json!({"view": "detail", "right": "edit", "leftPanel": true}));
+    let run = |h: &mut Headless, command: &str| {
+        h.app.run(command, json!({})).unwrap();
+        h.settle(SETTLE);
+    };
+    let resize = |h: &mut Headless, width: f32| {
+        h.request("ui.resize", json!({"width": width, "height": 800.0}), T);
+        h.settle(SETTLE);
+    };
+    let end_columns =
+        |h: &Headless| columns(h.app.ui.docking.as_ref().unwrap(), DockEdge::End).into_iter().map(|(_, groups)| groups).collect::<Vec<_>>();
+    let own_columns = vec![vec![vec![Panel::Tools]], vec![vec![Panel::Presets]]];
+    // Presets drawn without a column of its own: a tab of Tools' column
+    let merged =
+        |h: &Headless| h.app.ui.presets && column_rect(&h.view.ctx, Panel::Tools).is_some() && column_rect(&h.view.ctx, Panel::Presets).is_none();
+    // (the Tools body draws only while its tab is in front)
+    let tools_drawn = |h: &Headless| h.app.widgets.iter().any(|(id, _)| id == "panel:right_panel");
+    run(&mut h, "panel.presets");
+    assert!(!merged(&h) && tools_drawn(&h), "the wide window has room for both columns");
+    // the three panels at their least widths (200, 250, 250) and the photo at its own (360) need more than this
+    let narrow = 1000.0;
+    resize(&mut h, narrow);
+    assert!(merged(&h), "the narrow window merges the columns");
+    assert!(tools_drawn(&h), "Presets, opened in the wide window, does not come in front in the narrow one");
+    run(&mut h, "panel.presets");
+    assert!(!h.app.ui.presets);
+    run(&mut h, "panel.presets");
+    assert!(merged(&h));
+    assert!(!tools_drawn(&h), "Presets, opened by its command, is in front of Tools");
+    run(&mut h, "section.light");
+    assert!(merged(&h) && tools_drawn(&h), "the section's command brings Tools back in front");
+    // a screenshot drawn before the window's next pass does not use the reveal up
+    run(&mut h, "panel.presets");
+    h.app.run("panel.presets", json!({})).unwrap();
+    let ctx = h.view.ctx.clone();
+    h.app.headless_screenshot(&ctx, false);
+    h.settle(SETTLE);
+    assert!(merged(&h) && !tools_drawn(&h), "Presets is in front in the window too");
+    run(&mut h, "section.light");
+    assert!(merged(&h) && tools_drawn(&h));
+    assert_eq!(end_columns(&h), own_columns, "the saved layout is not changed");
+    resize(&mut h, 1400.0);
+    assert!(!merged(&h));
+    resize(&mut h, narrow);
+    assert!(merged(&h) && tools_drawn(&h), "Tools is still in front");
+    // opened and closed again before the dock draws, Presets is not kept for the next time the columns merge
+    run(&mut h, "panel.presets");
+    h.app.run("panel.presets", json!({})).unwrap();
+    run(&mut h, "panel.presets");
+    assert!(!h.app.ui.presets);
+    resize(&mut h, 1400.0);
+    run(&mut h, "panel.presets");
+    resize(&mut h, narrow);
+    assert!(merged(&h) && tools_drawn(&h), "Tools is in front, as it was when Presets closed");
+}
+
 /// The left sidebar's Albums, Local, By Date and Keywords headers fold their sections; the choice
 /// is part of the saved UI state.
 #[test]
@@ -2217,6 +2279,8 @@ fn show_in_folders_takes_a_photo_a_held_view_still_shows() {
     h.app.run("photo.rate", json!({"rating": 0, "ids": [b.0]})).unwrap();
     h.step();
     assert!(!h.app.session.view_matches(b) && h.app.session.visible().contains(&b), "held in the view, out of the filter");
+    // the rating change above confirms itself with a toast; only a refusal from Show in Folders is meant below
+    h.app.ui.toast = None;
     h.app.run("app.showInFolders", json!({"id": b.0})).unwrap();
     h.step();
     assert_eq!(h.app.session.active(), Some(b), "the photo on screen is made active");
@@ -2268,7 +2332,8 @@ fn show_in_folders_from_the_grid_says_why_the_filter_refuses_the_photo() {
     h.app.run("photo.rate", json!({"rating": 0, "ids": [b.0]})).unwrap();
     h.settle(SETTLE);
     assert!(!h.app.session.view_matches(b) && h.app.session.visible().contains(&b), "held in the view, out of the filter");
-    assert!(h.app.ui.toast.is_none());
+    // the rating change above confirms itself with a toast; only a refusal from Show in Folders is meant below
+    h.app.ui.toast = None;
     let at = widget(&h, &format!("thumb:{}", b.0)).center();
     let r = h.request("ui.click", json!({"x": at.x, "y": at.y, "button": "right"}), T);
     assert_eq!(r["ok"], true, "{r}");
@@ -2913,7 +2978,7 @@ fn the_selection_bar_spans_the_row() {
     assert!((bar.width() - all.width()).abs() < 1.0, "the bar {bar:?} is as wide as the other rows {all:?}");
 }
 
-/// Select All in the loupe: every filmstrip cell of a selected photo is drawn selected, not just
+/// Select All in the loupe: every filmstrip cell of a selected photo is marked selected, not just
 /// the active one (issue #298).
 #[test]
 fn filmstrip_marks_every_selected_photo() {
@@ -2926,6 +2991,7 @@ fn filmstrip_marks_every_selected_photo() {
     let t = crate::theme::Tokens::get(&h.view.ctx);
     let ids = h.app.session.visible_cloned();
     assert!(ids.len() > 3 && h.app.session.selection.ids.len() == ids.len());
+    let shapes = h.view.painted_shapes();
     let mut checked = 0;
     for id in ids.iter().filter(|id| **id != active) {
         let Some(r) = h.app.widgets.iter().find(|(w, _)| *w == format!("film:{}", id.0)).map(|(_, r)| *r) else { continue };
@@ -2933,9 +2999,12 @@ fn filmstrip_marks_every_selected_photo() {
         if r.max.x > 1400.0 - RIGHT_WIDTH.default - 48.0 {
             continue;
         }
-        // a pixel in the cell's left margin at mid height, clear of the name text and the thumbnail
+        let ringed =
+            shapes.iter().any(|s| matches!(s, egui::epaint::Shape::Rect(rs) if rs.stroke.color == t.ring_selected && r.contains_rect(rs.rect)));
+        assert!(ringed, "film cell of selected photo {} is ringed", id.0);
+        // a pixel in the cell's left margin at mid height, clear of the name text, the thumbnail and its ring
         let (x, y) = ((r.min.x + 4.0) as usize, r.center().y as usize);
-        assert_eq!(img[(x, y)], t.cell_selected, "film cell of selected photo {} is drawn selected", id.0);
+        assert_ne!(img[(x, y)], t.cell_selected, "film cell of selected photo {} has no selected fill", id.0);
         checked += 1;
     }
     assert!(checked >= 3, "checked {checked} cells");

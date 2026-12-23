@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use lightcraft_engine::Session;
-use lightcraft_mcp::{Backend, DEFAULT_ADDR, Headless, Remote, Server, expand_paths};
+use lightcraft_mcp::{Backend, DEFAULT_ADDR, Headless, Remote, Server, expand_paths, expand_startup_paths};
 use serde_json::{Value, json};
 
 const USAGE: &str = "\
@@ -228,6 +228,14 @@ fn main() -> ExitCode {
         }
         Some(other) => Err(format!("unknown subcommand `{other}`\n\n{USAGE}")),
     };
+    // No GPU work starts from here on, and what is still inside the driver (on Windows, a DX12
+    // adapter lookup that outlived its deadline and went on on the CPU) gets a short, bounded
+    // time to leave before the process ends (#620, #6489). It can't be given up on, so past the
+    // wait the process ends anyway, as the desktop app does.
+    lightcraft_engine::gpu::begin_shutdown();
+    if !lightcraft_engine::gpu::wait_idle(GPU_EXIT_WAIT) {
+        eprintln!("lightcraft-cli: GPU work is still inside the driver after {}s; exiting anyway", GPU_EXIT_WAIT.as_secs());
+    }
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -236,6 +244,10 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// How long the CLI waits for GPU work still in the driver before it ends (the desktop app's
+/// quit waits the same).
+const GPU_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Raw files below `path` (or `path` itself), skipping hidden and NAS metadata folders.
 ///
@@ -418,6 +430,8 @@ fn mcp(args: &[String]) -> Result<(), String> {
     if when_closed.is_some() && !live {
         return Err("--when-closed decides what happens while LightCraft is closed; this session works without a window (--headless, FILES, --demo, --library, --connect, no AI-MCP flag or no settings folder)".into());
     }
+    // what went wrong reading the startup folders, for the client as well as stderr
+    let mut startup_warnings = Vec::new();
     let backend: Box<dyn Backend> = match (connect, live_dir) {
         (Some(addr), _) => {
             if !files.is_empty() || demo || library.is_some() {
@@ -442,6 +456,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
             Box::new(live::Live::new(config))
         }
         (None, None) => {
+            let (paths, warnings) = expand_startup_paths(&files).inspect_err(|message| Server::reject_stdio(message))?;
             let mut h = match &library {
                 Some(dir) => {
                     let mut h = Headless::default();
@@ -458,8 +473,11 @@ fn mcp(args: &[String]) -> Result<(), String> {
                 None if demo => Headless::demo(),
                 None => Headless::default(),
             };
+            for warning in &warnings {
+                eprintln!("lightcraft-cli mcp: warning: {warning}");
+            }
+            startup_warnings = warnings;
             if !files.is_empty() {
-                let paths = expand_paths(&files);
                 // A folder with no photos yet still serves (photos come later through `import`);
                 // `library.import` refuses an empty list, which would end the server before it starts.
                 if paths.is_empty() {
@@ -473,7 +491,7 @@ fn mcp(args: &[String]) -> Result<(), String> {
         }
     };
     eprintln!("lightcraft-cli mcp: serving MCP on stdio ({})", backend.describe());
-    let mut server = Server::new(backend).with_command_tools(command_tools);
+    let mut server = Server::new(backend).with_command_tools(command_tools).with_startup_warnings(startup_warnings);
     server.serve_stdio(std::io::stdout()).map_err(|e| e.to_string())
 }
 
@@ -748,7 +766,13 @@ fn run(args: &[String]) -> Result<(), String> {
     for s in &steps {
         let t = std::time::Instant::now();
         let line = match run_step(backend.as_mut(), s) {
-            Ok(r) => json!({"command": s.id, "ok": true, "result": r, "ms": (t.elapsed().as_secs_f64() * 1e4).round() / 10.0}),
+            Ok(r) => {
+                // the copies are told, and the run still fails: the library isn't saved
+                if lightcraft_mcp::copies_not_saved(&r) {
+                    failed += 1;
+                }
+                json!({"command": s.id, "ok": true, "result": r, "ms": (t.elapsed().as_secs_f64() * 1e4).round() / 10.0})
+            }
             Err(e) => {
                 failed += 1;
                 json!({"command": s.id, "ok": false, "error": e})
@@ -931,7 +955,9 @@ fn render(args: &[String]) -> Result<(), String> {
         lightcraft_engine::export::write_file(sc, bytes)?;
         eprintln!("lightcraft-cli: wrote {sc}");
     }
-    eprintln!("lightcraft-cli: wrote {output} ({}×{})", e.width, e.height);
+    let limit =
+        e.limit_quality.filter(|q| *q < o.quality).zip(o.limit_kb).map(|(q, kb)| format!(", JPEG quality {q} to fit {kb} KB")).unwrap_or_default();
+    eprintln!("lightcraft-cli: wrote {output} ({}×{}{limit})", e.width, e.height);
     if let Some(photos) = after.run(&[json!({"path": output})], false) {
         if let Some(err) = photos.get("error").and_then(Value::as_str) {
             return Err(format!("render: {output} was written, but {err}"));
@@ -1072,7 +1098,7 @@ fn snapshot(args: &[String]) -> Result<(), String> {
                 }
                 Some(method) => h.request(method, params, timeout),
             };
-            if reply["ok"] != true {
+            if reply["ok"] != true || lightcraft_mcp::copies_not_saved(&reply["result"]) {
                 failed += 1;
             }
             if let Some(o) = reply.as_object_mut() {

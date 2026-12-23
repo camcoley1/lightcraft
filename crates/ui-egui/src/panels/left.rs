@@ -25,7 +25,7 @@ mod style_tests;
 pub(crate) use albums::drag_auto_scroll;
 pub(crate) use albums::forget_hover;
 pub(crate) use albums::top_level_drop_target;
-pub(crate) use albums::{SIDEBAR_ALBUMS, albums_rows};
+pub(crate) use albums::{AlbumSidebar, SIDEBAR_ALBUMS, albums_rows};
 pub use albums::{album_drag_feedback, auto_scroll_speed};
 pub(crate) use dates::browse_all_photos;
 use dates::date_rows;
@@ -64,7 +64,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // the drags of sections and albums are the framework's: the app's state follows them
     sections::adopt_drags(app, ui);
     // (the dock shows the panel edge to edge: the margin round the lists is the panel's own, inside its border)
-    let frame = egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)).inner_margin(egui::Margin::same(8));
+    let frame = egui::Frame::NONE
+        .fill(t.chrome)
+        .stroke(egui::Stroke::new(1.0, t.divider))
+        .inner_margin(egui::Margin::same(craft::ui::runtime::env::Env::of(ui).tokens.space.pad.regular as i8));
     frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         // the title offers the sections' menu too: where hidden sections come back from
@@ -167,7 +170,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             for s in shown {
                 let at = match s {
                     SidebarSection::Albums => {
-                        let rows = app.session.catalog.albums().filter(|a| a.parent.is_none()).count();
+                        let rows = albums::root_count(app);
                         section(app, ui, s, rows, |app, ui| albums_rows(app, ui, reveal, SIDEBAR_ALBUMS))
                     }
                     SidebarSection::Local => {

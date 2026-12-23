@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 use craft::behavior::Proposal;
+use craft::theme::TypeRole;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
@@ -559,13 +560,14 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                     rect.center_bottom() - egui::vec2(0.0, 14.0),
                     egui::Align2::CENTER_CENTER,
                     crate::i18n::tr_format!("{stage}… {:.0}%", f * 100.0, stage = stage),
-                    t.font(12.0),
+                    crate::theme::Tokens::role(ui, TypeRole::Body),
                     t.text,
                 );
             } else if app.merge.retiring.is_some() {
                 // A real label, so screen readers hear it; `place` leaves the layout below the preview alone.
                 let at = egui::Rect::from_center_size(rect.center_bottom() - egui::vec2(0.0, 14.0), egui::vec2(rect.width(), 20.0));
-                let text = egui::RichText::new(crate::i18n::tr("Updating preview…")).font(t.font(12.0)).color(t.text);
+                let text =
+                    egui::RichText::new(crate::i18n::tr("Updating preview…")).font(crate::theme::Tokens::role(ui, TypeRole::Body)).color(t.text);
                 let status = ui.place(at, egui::Label::new(text).selectable(false));
                 if target.is_some() {
                     crate::widgets::announce_live(&status);
@@ -575,11 +577,11 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 if opts.is_focus() {
                     // a real label, so screen readers hear why (a refusal arrives away from focus)
                     let at = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width() - 32.0, 60.0));
-                    let text = egui::RichText::new(e.as_str()).font(t.font(13.0)).color(t.text);
+                    let text = egui::RichText::new(e.as_str()).font(crate::theme::Tokens::role(ui, TypeRole::Body)).color(t.text);
                     let shown = ui.place(at, egui::Label::new(text).wrap().selectable(false));
                     crate::widgets::announce_live(&shown);
                 } else {
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, e, t.font(13.0), t.text);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, e, crate::theme::Tokens::role(ui, TypeRole::Body), t.text);
                 }
             }
             // A previous preview may stay visible while the options change. Only describe
@@ -621,7 +623,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &mut MergeDialog) 
                 focus_photos(app, ui);
             }
         });
-        ui.add_space(12.0);
+        ui.add_space(craft::ui::runtime::env::Env::of(ui).tokens.space.gap.section);
         // Options edit only the dialog draft. Preview invalidation and final merge remain in poll/start_final.
         ui.vertical(|ui| {
             ui.set_width(220.0);
@@ -740,6 +742,7 @@ fn choices(ui: &mut egui::Ui, id: &str, label: &str, options: &[(&str, &str)], v
 
 /// Only the draft is written here: no preference save, merge job, selection or file operation.
 fn options(ui: &mut egui::Ui, opts: &mut MergeDialog, photo_count: usize) {
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
     let mut draft = opts.clone();
     if draft.is_pano() {
         choices(
@@ -750,18 +753,18 @@ fn options(ui: &mut egui::Ui, opts: &mut MergeDialog, photo_count: usize) {
             &mut draft.projection,
             false,
         );
-        ui.add_space(4.0);
+        ui.add_space(gap.row);
         let mut warp = draft.boundary_warp;
         if num(ui, &BOUNDARY_WARP, &mut warp) {
             draft.boundary_warp = warp.round();
         }
         check(ui, "check:merge.fillEdges", "Fill Edges", &mut draft.fill_edges, true);
         check(ui, "check:merge.autoCrop", "Auto Crop", &mut draft.auto_crop, true);
-        ui.add_space(4.0);
+        ui.add_space(gap.row);
     }
     if draft.is_focus() {
         check(ui, "check:merge.align", "Auto Align", &mut draft.align, true);
-        ui.add_space(4.0);
+        ui.add_space(gap.row);
     }
     if draft.is_hdr() {
         check(ui, "check:merge.align", "Auto Align", &mut draft.align, true);
@@ -783,11 +786,11 @@ fn options(ui: &mut egui::Ui, opts: &mut MergeDialog, photo_count: usize) {
                 draft.bracket = bracket.round() as u32;
             }
         }
-        ui.add_space(4.0);
+        ui.add_space(gap.row);
     }
     check(ui, "check:merge.autoSettings", "Auto Settings", &mut draft.auto_settings, true);
     check(ui, "check:merge.stack", "Create Stack", &mut draft.stack, true);
-    ui.add_space(8.0);
+    ui.add_space(gap.item);
     Text::new(crate::i18n::tr_format!("{} photos", photo_count)).shade(Shade::Muted).show(ui);
     if !measuring(ui) {
         *opts = draft;
