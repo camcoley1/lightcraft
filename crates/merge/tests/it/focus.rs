@@ -393,3 +393,38 @@ fn memory_does_not_grow_with_the_number_of_frames() {
     // the documented working set covers what was used, the frame being read included
     assert!(many < documented, "peak {many} against the documented {documented}");
 }
+
+/// A source whose frame 1 comes back at another size after its first read (a photo replaced on disk while the merge
+/// reads it again).
+struct Changing {
+    frames: Vec<(String, Frame)>,
+    reads: AtomicUsize,
+}
+
+impl FocusFrames for Changing {
+    fn count(&self) -> usize {
+        self.frames.len()
+    }
+    fn name(&self, i: usize) -> String {
+        self.frames[i].0.clone()
+    }
+    fn frame(&self, i: usize) -> Result<Cow<'_, Frame>> {
+        if i == 1 && self.reads.fetch_add(1, Ordering::Relaxed) > 0 {
+            let small = Rgb32f::from_fn(W / 2, H / 2, |x, y| self.frames[1].1.image.get(x, y));
+            return Ok(Cow::Owned(Frame::from_linear_rec2020(small, None)));
+        }
+        Ok(Cow::Borrowed(&self.frames[i].1))
+    }
+}
+
+/// Each frame is read more than once; one that comes back at another size fails the merge naming it instead of
+/// being blended at the wrong size (or crashing the merge).
+#[test]
+fn a_frame_that_changes_size_between_reads_fails_the_merge_by_name() {
+    let s = focus_stack(&FocusStackSpec::new(W, H, 3));
+    let src = Changing { frames: named(&s.frames), reads: AtomicUsize::new(0) };
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| merge_focus(&src, &FocusOptions::default(), &no_progress)));
+    let Ok(r) = r else { panic!("the merge panicked") };
+    let (e, t) = err_text(r);
+    assert!(matches!(e, MergeError::Mismatch(_)) && t.contains("focus-1.tif"), "{t}");
+}

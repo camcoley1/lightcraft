@@ -43,7 +43,7 @@
 //! stack, plus a handheld shift). A frame outside that range, or one no model explains, makes the merge fail with
 //! [`MergeError::NoOverlap`] naming the frame: it is never blended in and never dropped. A scene without texture
 //! above its noise (or too few features in it) is not aligned at all ([`FocusResult::aligned`] is false): there is
-//! nothing visible to misregister.
+//! nothing visible to misregister. A frame read again at another size than at first fails with [`MergeError::Mismatch`] naming it.
 //!
 //! **Order:** frames are put in an order of their content (a fingerprint of their work image) before anything else,
 //! every step runs in that order and every sum is taken in a fixed order, so the result is the same, to the bit,
@@ -299,7 +299,7 @@ pub fn merge_focus(frames: &dyn FocusFrames, opts: &FocusOptions, progress: &Pro
     // (patch correlation, [`crate::refine`]) and checked against the accepted range, then the frame is measured. Kept
     // per pixel: the best measure and which frame gave it.
     let ref_luma = if aligned {
-        let f = load(frames, reference, first_orientation)?;
+        let f = load(frames, reference, first_orientation, (w, h))?;
         Some(refine::luma(&f.image, gain[reference], f.clip))
     } else {
         None
@@ -313,7 +313,7 @@ pub fn merge_focus(frames: &dyn FocusFrames, opts: &FocusOptions, progress: &Pro
     let models = [(Model::Translation, "translation", MIN_INLIERS), (Model::Similarity, "similarity", MIN_INLIERS)];
     for (k, &i) in order.iter().enumerate() {
         check(progress, 0.25 + 0.3 * k as f32 / n as f32, "Measuring sharpness")?;
-        let f = load(frames, i, first_orientation)?;
+        let f = load(frames, i, first_orientation, (w, h))?;
         let mut al = Alignment { h: coarse[i], model: if aligned { fits[i].model } else { "identity" }, inliers: fits[i].inliers, rms: fits[i].rms };
         if i == reference {
             al = Alignment::identity();
@@ -364,7 +364,7 @@ pub fn merge_focus(frames: &dyn FocusFrames, opts: &FocusOptions, progress: &Pro
     let mut top = 0f32;
     for (k, &i) in order.iter().enumerate() {
         check(progress, 0.55 + 0.4 * k as f32 / n as f32, "Blending")?;
-        let f = load(frames, i, first_orientation)?;
+        let f = load(frames, i, first_orientation, (w, h))?;
         let p = prepare(&f, &alignments[i], gain[i], clip_ref, &floors);
         drop(f);
         top = top.max(p.top);
@@ -803,13 +803,29 @@ struct Prepared {
     top: f32,
 }
 
-/// Frame `i`, turned like the stack's first frame.
-fn load<'a>(frames: &'a dyn FocusFrames, i: usize, orientation: Option<lightcraft_geom::Orientation>) -> Result<Cow<'a, Frame>> {
+/// Frame `i`, turned like the stack's first frame, read again after the first pass: it must still have the size
+/// `size` it had then (a file can change on disk between reads), or the merge fails naming it.
+fn load<'a>(
+    frames: &'a dyn FocusFrames,
+    i: usize,
+    orientation: Option<lightcraft_geom::Orientation>,
+    size: (usize, usize),
+) -> Result<Cow<'a, Frame>> {
     let f = frames.frame(i)?;
-    Ok(match orientation {
+    let f = match orientation {
         Some(o) => oriented(f, o),
         None => f,
-    })
+    };
+    let (w, h) = (f.width(), f.height());
+    if (w, h) != size || w.checked_mul(h) != Some(f.image.data.len()) {
+        return Err(MergeError::Mismatch(format!(
+            "{} changed while the focus stack was merged: it is {w} × {h} now, {} × {} when first read",
+            frames.name(i),
+            size.0,
+            size.1
+        )));
+    }
+    Ok(f)
 }
 
 fn prepare(f: &Frame, al: &Alignment, gain: f32, clip_ref: f32, floors: &[f32; 3]) -> Prepared {
